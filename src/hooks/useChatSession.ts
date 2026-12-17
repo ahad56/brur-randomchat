@@ -1,0 +1,359 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  onDisconnect,
+  onValue,
+  push,
+  ref,
+  serverTimestamp,
+  set,
+  update,
+} from "firebase/database";
+import { auth, db } from "../lib/firebase";
+import type {
+  ChatMessage,
+  ChatSessionData,
+  ReportReason,
+} from "../types/chat";
+
+interface MatchResponse {
+  status: "searching" | "matched";
+  sessionId?: string;
+}
+
+async function postApi<T>(path: string, body: Record<string, unknown>): Promise<T> {
+  const user = auth?.currentUser;
+  if (!user) throw new Error("Anonymous session not ready.");
+  const token = await user.getIdToken();
+
+  const response = await fetch(path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+  });
+
+  const data = (await response.json().catch(() => ({}))) as T & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(data.error || "Request failed. Please try again.");
+  }
+  return data;
+}
+
+export function useChatSession(
+  uid: string | null,
+  activeSessionId: string | null
+) {
+  const [session, setSession] = useState<ChatSessionData | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [partnerTyping, setPartnerTyping] = useState(false);
+  const [actionLoading, setActionLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [rateLimitWarning, setRateLimitWarning] = useState<string | null>(null);
+
+  const recentSendTimesRef = useRef<number[]>([]);
+  const typingTimeoutRef = useRef<number | null>(null);
+  const isTypingRef = useRef(false);
+  const partnerOnlineSeenRef = useRef(false);
+
+  const partnerUid = useMemo(() => {
+    if (!session?.participants || !uid) return null;
+    return Object.keys(session.participants).find((k) => k !== uid) ?? null;
+  }, [session, uid]);
+
+  useEffect(() => {
+    partnerOnlineSeenRef.current = false;
+
+    if (!db || !activeSessionId || !uid) {
+      setSession(null);
+      setMessages([]);
+      setPartnerTyping(false);
+      return;
+    }
+
+    const mySessionOnlineRef = ref(
+      db,
+      `sessions/${activeSessionId}/online/${uid}`
+    );
+    onDisconnect(mySessionOnlineRef).remove();
+    set(mySessionOnlineRef, true).catch(() => {});
+
+    const sessionRef = ref(db, `sessions/${activeSessionId}`);
+    const unsubSession = onValue(
+      sessionRef,
+      (snap) => {
+        const val = snap.val() as
+          | (ChatSessionData & {
+              online?: Record<string, boolean>;
+              messages?: Record<string, Omit<ChatMessage, "id">>;
+            })
+          | null;
+
+        if (!val) {
+          setSession((prev) =>
+            prev ? { ...prev, status: "ended", endReason: "ended" } : null
+          );
+          setPartnerTyping(false);
+          return;
+        }
+
+        setSession({
+          status: val.status,
+          createdAt: val.createdAt,
+          endedAt: val.endedAt,
+          endedBy: val.endedBy,
+          endReason: val.endReason,
+          participants: val.participants ?? {},
+          typing: val.typing ?? {},
+        });
+
+        if (val.status === "active" && val.messages) {
+          const parsed: ChatMessage[] = Object.entries(val.messages)
+            .map(([id, msg]) => ({
+              id,
+              senderId: msg.senderId,
+              text: msg.text,
+              createdAt:
+                typeof msg.createdAt === "number" ? msg.createdAt : Date.now(),
+            }))
+            .sort((a, b) => a.createdAt - b.createdAt);
+          setMessages(parsed);
+        }
+
+        const otherUid = Object.keys(val.participants ?? {}).find(
+          (k) => k !== uid
+        );
+
+        if (val.status === "active" && otherUid) {
+          if (val.online?.[otherUid] === true) {
+            partnerOnlineSeenRef.current = true;
+          } else if (partnerOnlineSeenRef.current) {
+            partnerOnlineSeenRef.current = false;
+            postApi("/api/end-session", {
+              sessionId: activeSessionId,
+              reason: "partner_disconnected",
+            }).catch(() => {});
+          }
+          setPartnerTyping(Boolean(val.typing?.[otherUid]));
+        } else {
+          setPartnerTyping(false);
+        }
+      },
+      (err) => {
+        console.error("Session listener error:", err);
+        setErrorMsg("Connection interrupted. Please try starting a new chat.");
+      }
+    );
+
+    return () => {
+      unsubSession();
+    };
+  }, [activeSessionId, uid]);
+
+  const clearLocalSession = useCallback(() => {
+    setSession(null);
+    setMessages([]);
+    setPartnerTyping(false);
+    setErrorMsg(null);
+    setRateLimitWarning(null);
+  }, []);
+
+  const startMatching = useCallback(
+    async (excludeUid?: string | null): Promise<MatchResponse> => {
+      setErrorMsg(null);
+      setActionLoading(true);
+      try {
+        return await postApi<MatchResponse>("/api/match", {
+          excludeUid: excludeUid ?? null,
+        });
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error ? err.message : "Could not join matching queue.";
+        setErrorMsg(msg);
+        throw err;
+      } finally {
+        setActionLoading(false);
+      }
+    },
+    []
+  );
+
+  const cancelSearching = useCallback(async () => {
+    setActionLoading(true);
+    try {
+      await postApi("/api/cancel", {});
+    } catch (err) {
+      console.error("Cancel search error:", err);
+    } finally {
+      setActionLoading(false);
+    }
+  }, []);
+
+  const endActiveSession = useCallback(
+    async (reason: "left" | "next" = "left") => {
+      if (!activeSessionId) return;
+      setActionLoading(true);
+      try {
+        await postApi("/api/end-session", {
+          sessionId: activeSessionId,
+          reason,
+        });
+      } catch (err) {
+        console.error("End session error:", err);
+      } finally {
+        setActionLoading(false);
+      }
+    },
+    [activeSessionId]
+  );
+
+  const blockCurrentPartner = useCallback(async () => {
+    if (!activeSessionId || !partnerUid) return;
+    setActionLoading(true);
+    try {
+      await postApi("/api/block", {
+        sessionId: activeSessionId,
+        targetUid: partnerUid,
+      });
+    } catch (err) {
+      console.error("Block partner error:", err);
+      setErrorMsg("Failed to block user. Please try again.");
+    } finally {
+      setActionLoading(false);
+    }
+  }, [activeSessionId, partnerUid]);
+
+  const reportCurrentPartner = useCallback(
+    async (
+      reason: ReportReason,
+      details: string,
+      alsoBlock: boolean
+    ): Promise<boolean> => {
+      if (!activeSessionId || !partnerUid) return false;
+      setActionLoading(true);
+      try {
+        await postApi("/api/report", {
+          sessionId: activeSessionId,
+          targetUid: partnerUid,
+          reason,
+          details: details.trim().slice(0, 300),
+          alsoBlock,
+        });
+        return true;
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error ? err.message : "Could not submit report.";
+        setErrorMsg(msg);
+        return false;
+      } finally {
+        setActionLoading(false);
+      }
+    },
+    [activeSessionId, partnerUid]
+  );
+
+  const setTypingStatus = useCallback(
+    (typing: boolean) => {
+      if (!db || !activeSessionId || !uid || session?.status !== "active") {
+        return;
+      }
+      if (isTypingRef.current === typing) return;
+      isTypingRef.current = typing;
+      set(
+        ref(db, `sessions/${activeSessionId}/typing/${uid}`),
+        typing
+      ).catch(() => {});
+    },
+    [activeSessionId, uid, session?.status]
+  );
+
+  const handleInputTyping = useCallback(() => {
+    setTypingStatus(true);
+    if (typingTimeoutRef.current) {
+      window.clearTimeout(typingTimeoutRef.current);
+    }
+    typingTimeoutRef.current = window.setTimeout(() => {
+      setTypingStatus(false);
+    }, 1800);
+  }, [setTypingStatus]);
+
+  const sendMessage = useCallback(
+    async (rawText: string): Promise<boolean> => {
+      if (!db || !activeSessionId || !uid) return false;
+      if (session?.status !== "active") return false;
+
+      const text = rawText.trim();
+      if (!text) return false;
+      if (text.length > 1000) {
+        setRateLimitWarning("Message cannot exceed 1000 characters.");
+        return false;
+      }
+
+      const now = Date.now();
+      const recent = recentSendTimesRef.current.filter((t) => now - t < 5000);
+      if (
+        recent.length >= 6 ||
+        (recent.length > 0 && now - recent[recent.length - 1] < 400)
+      ) {
+        setRateLimitWarning(
+          "You are sending messages too quickly. Please slow down."
+        );
+        window.setTimeout(() => setRateLimitWarning(null), 2500);
+        return false;
+      }
+
+      recent.push(now);
+      recentSendTimesRef.current = recent;
+      setRateLimitWarning(null);
+
+      if (typingTimeoutRef.current) {
+        window.clearTimeout(typingTimeoutRef.current);
+      }
+      isTypingRef.current = false;
+
+      const newMsgRef = push(ref(db, `sessions/${activeSessionId}/messages`));
+      if (!newMsgRef.key) return false;
+
+      try {
+        await update(ref(db), {
+          [`sessions/${activeSessionId}/messages/${newMsgRef.key}`]: {
+            senderId: uid,
+            text,
+            createdAt: serverTimestamp(),
+          },
+          [`sessions/${activeSessionId}/lastMsgAt/${uid}`]: serverTimestamp(),
+          [`sessions/${activeSessionId}/typing/${uid}`]: false,
+        });
+        return true;
+      } catch (err) {
+        console.error("Send message failed:", err);
+        setRateLimitWarning("Message could not be sent. Please wait a moment.");
+        window.setTimeout(() => setRateLimitWarning(null), 2500);
+        return false;
+      }
+    },
+    [activeSessionId, uid, session?.status]
+  );
+
+  return {
+    session,
+    messages,
+    partnerUid,
+    partnerTyping,
+    actionLoading,
+    errorMsg,
+    rateLimitWarning,
+    setErrorMsg,
+    clearLocalSession,
+    startMatching,
+    cancelSearching,
+    endActiveSession,
+    blockCurrentPartner,
+    reportCurrentPartner,
+    handleInputTyping,
+    sendMessage,
+  };
+}

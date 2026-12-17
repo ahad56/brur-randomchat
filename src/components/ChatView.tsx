@@ -1,0 +1,263 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Ban, Flag, LogOut, Send, SkipForward } from "lucide-react";
+import type { ChatMessage, ChatSessionData } from "../types/chat";
+import { Footer } from "./Footer";
+
+interface ChatViewProps {
+  uid: string;
+  session: ChatSessionData | null;
+  messages: ChatMessage[];
+  partnerTyping: boolean;
+  actionLoading: boolean;
+  rateLimitWarning: string | null;
+  errorMsg: string | null;
+  onSendMessage: (text: string) => Promise<boolean>;
+  onTyping: () => void;
+  onNext: () => void;
+  onLeave: () => void;
+  onOpenReport: () => void;
+  onOpenBlock: () => void;
+}
+
+function formatTime(ts: number): string {
+  try {
+    return new Date(ts).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
+export function ChatView({
+  uid,
+  session,
+  messages,
+  partnerTyping,
+  actionLoading,
+  rateLimitWarning,
+  errorMsg,
+  onSendMessage,
+  onTyping,
+  onNext,
+  onLeave,
+  onOpenReport,
+  onOpenBlock,
+}: ChatViewProps) {
+  const [draft, setDraft] = useState("");
+  const scrollBottomRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const isEnded = session?.status === "ended";
+
+  useEffect(() => {
+    scrollBottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length, partnerTyping, isEnded]);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!draft.trim() || isEnded) return;
+    const ok = await onSendMessage(draft);
+    if (ok) {
+      setDraft("");
+      inputRef.current?.focus();
+    }
+  };
+
+  const endStatusMessage = (() => {
+    if (!isEnded) return null;
+    if (session?.endReason === "partner_disconnected") {
+      return "Stranger disconnected.";
+    }
+    if (session?.endedBy && session.endedBy !== uid) {
+      return "Stranger has left the chat.";
+    }
+    return "You ended this conversation.";
+  })();
+
+  return (
+    <div className="mx-auto flex h-[100dvh] w-full max-w-3xl flex-col bg-navy-950">
+      <header className="flex shrink-0 items-center justify-between border-b border-white/10 bg-navy-900/95 px-3 py-3 backdrop-blur-md sm:px-5">
+        <div className="flex items-center gap-2.5">
+          <span
+            className={`h-2.5 w-2.5 rounded-full ${
+              isEnded ? "bg-slate-500" : "bg-emerald-400"
+            }`}
+          />
+          <div>
+            <p className="text-sm font-semibold text-white">
+              {isEnded ? "Disconnected" : "Connected"}
+            </p>
+            <p className="text-[11px] text-slate-400">
+              BRUR RandomChat · Anonymous
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          {!isEnded && (
+            <>
+              <button
+                type="button"
+                onClick={onOpenReport}
+                disabled={actionLoading}
+                title="Report user"
+                className="flex items-center gap-1 rounded-lg border border-white/10 bg-navy-950 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-white/25 hover:text-white disabled:opacity-50"
+              >
+                <Flag className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Report</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenBlock}
+                disabled={actionLoading}
+                title="Block user"
+                className="flex items-center gap-1 rounded-lg border border-white/10 bg-navy-950 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-red-400/40 hover:text-red-200 disabled:opacity-50"
+              >
+                <Ban className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Block</span>
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={onNext}
+            disabled={actionLoading}
+            className="flex items-center gap-1 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-navy-950 transition hover:bg-slate-200 disabled:opacity-50"
+          >
+            <SkipForward className="h-3.5 w-3.5" />
+            <span>Next</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onLeave}
+            disabled={actionLoading}
+            className="flex items-center gap-1 rounded-lg border border-white/15 bg-navy-850 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-white/30 hover:text-white disabled:opacity-50"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Leave Chat</span>
+          </button>
+        </div>
+      </header>
+
+      <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-5">
+        <div className="mx-auto flex max-w-2xl flex-col gap-2.5">
+          <div className="my-2 text-center">
+            <span className="inline-block rounded-full border border-white/10 bg-navy-900 px-3.5 py-1 text-xs text-slate-300">
+              You are now connected with a random student. Say hello!
+            </span>
+          </div>
+
+          {messages.map((msg) => {
+            const isMine = msg.senderId === uid;
+            return (
+              <div
+                key={msg.id}
+                className={`animate-msg-in flex flex-col ${
+                  isMine ? "items-end" : "items-start"
+                }`}
+              >
+                <div
+                  className={`max-w-[82%] break-words rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed sm:max-w-[72%] ${
+                    isMine
+                      ? "rounded-br-sm bg-white text-navy-950"
+                      : "rounded-bl-sm border border-white/10 bg-navy-850 text-white"
+                  }`}
+                >
+                  <p className="whitespace-pre-wrap">{msg.text}</p>
+                </div>
+                <span className="mt-1 px-1 text-[10px] text-slate-500">
+                  {formatTime(msg.createdAt)}
+                </span>
+              </div>
+            );
+          })}
+
+          {partnerTyping && !isEnded && (
+            <div className="animate-fade-in flex items-start">
+              <div className="flex items-center gap-1 rounded-2xl rounded-bl-sm border border-white/10 bg-navy-850 px-3.5 py-3">
+                <span className="typing-dot-1 h-1.5 w-1.5 rounded-full bg-slate-300" />
+                <span className="typing-dot-2 h-1.5 w-1.5 rounded-full bg-slate-300" />
+                <span className="typing-dot-3 h-1.5 w-1.5 rounded-full bg-slate-300" />
+              </div>
+            </div>
+          )}
+
+          {isEnded && (
+            <div className="animate-fade-in my-4 rounded-2xl border border-white/10 bg-navy-900 p-4 text-center">
+              <p className="text-sm font-medium text-slate-200">
+                {endStatusMessage}
+              </p>
+              <div className="mt-3 flex items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={onNext}
+                  disabled={actionLoading}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-xs font-semibold text-navy-950 transition hover:bg-slate-200"
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                  <span>Find New Stranger</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onLeave}
+                  disabled={actionLoading}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-navy-950 px-4 py-2 text-xs font-medium text-slate-200 transition hover:border-white/30 hover:text-white"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>Leave Chat</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div ref={scrollBottomRef} />
+        </div>
+      </div>
+
+      {(rateLimitWarning || errorMsg) && (
+        <div className="mx-auto w-full max-w-2xl px-3 pb-1 sm:px-5">
+          <div className="rounded-lg border border-amber-400/30 bg-amber-950/50 px-3 py-1.5 text-center text-xs text-amber-200">
+            {rateLimitWarning || errorMsg}
+          </div>
+        </div>
+      )}
+
+      <form
+        onSubmit={handleSubmit}
+        className="shrink-0 border-t border-white/10 bg-navy-900/95 px-3 py-2.5 sm:px-5"
+      >
+        <div className="mx-auto flex max-w-2xl items-center gap-2">
+          <input
+            ref={inputRef}
+            type="text"
+            value={draft}
+            disabled={isEnded}
+            maxLength={1000}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              if (e.target.value.trim()) {
+                onTyping();
+              }
+            }}
+            placeholder={isEnded ? "Chat has ended" : "Type a message..."}
+            className="flex-1 rounded-xl border border-white/15 bg-navy-950 px-4 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition focus:border-white/40 disabled:cursor-not-allowed disabled:opacity-50"
+          />
+          <button
+            type="submit"
+            disabled={isEnded || !draft.trim()}
+            aria-label="Send message"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-navy-950 transition hover:bg-slate-200 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Send className="h-4 w-4" />
+          </button>
+        </div>
+      </form>
+
+      <Footer compact />
+    </div>
+  );
+}

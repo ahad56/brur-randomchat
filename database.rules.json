@@ -1,0 +1,69 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "presence": {
+      ".read": "auth != null",
+      "$uid": {
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "!newData.exists() || (newData.hasChildren(['online', 'joinedAt']) && newData.child('online').val() === true && newData.child('joinedAt').isNumber())"
+      }
+    },
+
+    "matchQueue": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid && !newData.exists()"
+      }
+    },
+
+    "userStates": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": false
+      }
+    },
+
+    "sessions": {
+      "$sessionId": {
+        ".read": "auth != null && data.child('participants').child(auth.uid).val() === true",
+        ".write": false,
+
+        "online": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && root.child('sessions').child($sessionId).child('participants').child(auth.uid).val() === true",
+            ".validate": "!newData.exists() || newData.isBoolean()"
+          }
+        },
+
+        "typing": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && root.child('sessions').child($sessionId).child('participants').child(auth.uid).val() === true && root.child('sessions').child($sessionId).child('status').val() === 'active'",
+            ".validate": "newData.isBoolean()"
+          }
+        },
+
+        "lastMsgAt": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && root.child('sessions').child($sessionId).child('participants').child(auth.uid).val() === true && root.child('sessions').child($sessionId).child('status').val() === 'active'",
+            ".validate": "newData.isNumber() && newData.val() === now && (!data.exists() || now - data.val() >= 350)"
+          }
+        },
+
+        "messages": {
+          ".read": "auth != null && root.child('sessions').child($sessionId).child('participants').child(auth.uid).val() === true",
+          "$messageId": {
+            ".write": "auth != null && !data.exists() && newData.exists() && root.child('sessions').child($sessionId).child('participants').child(auth.uid).val() === true && root.child('sessions').child($sessionId).child('status').val() === 'active' && newData.parent().parent().child('lastMsgAt').child(auth.uid).val() === now",
+            ".validate": "newData.hasChildren(['senderId', 'text', 'createdAt']) && newData.child('senderId').val() === auth.uid && newData.child('text').isString() && newData.child('text').val().length >= 1 && newData.child('text').val().length <= 1000 && newData.child('createdAt').val() === now"
+          }
+        }
+      }
+    },
+
+    "blocks": { ".read": false, ".write": false },
+    "blockedBy": { ".read": false, ".write": false },
+    "reports": { ".read": false, ".write": false },
+    "rateLimits": { ".read": false, ".write": false }
+  }
+}
