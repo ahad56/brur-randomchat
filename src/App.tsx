@@ -48,6 +48,7 @@ export default function App() {
     blockCurrentPartner,
     reportCurrentPartner,
     handleInputTyping,
+    toggleReaction,
     sendMessage,
   } = useChatSession(uid, activeSessionId);
 
@@ -161,6 +162,7 @@ export default function App() {
           rateLimitWarning={rateLimitWarning}
           errorMsg={errorMsg}
           onSendMessage={sendMessage}
+          onToggleReaction={toggleReaction}
           onTyping={handleInputTyping}
           onNext={handleNext}
           onLeave={handleLeaveChat}
