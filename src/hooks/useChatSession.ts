@@ -3,7 +3,7 @@ import { Ban, Flag, LogOut, Send, SkipForward } from "lucide-react";
 import type { ChatMessage, ChatSessionData } from "../types/chat";
 import { Footer } from "./Footer";
 
-const REACTION_EMOJIS = ["❤️", "😂", "👍", "😮", "😢", "🔥"];
+const REACTION_EMOJIS = ["❤️", "😂", "🐸", "👍", "😮", "😢", "🔥"];
 
 interface PickerState {
   msgId: string;
