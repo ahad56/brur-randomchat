@@ -90,7 +90,6 @@ export function useChatSession(
       return;
     }
 
-    // Re-register session online presence on every reconnect
     const connectedRef = ref(db, ".info/connected");
     const mySessionOnlineRef = ref(
       db,
@@ -104,7 +103,6 @@ export function useChatSession(
       }
     });
 
-    // Fallback if matched partner never joins within 15s
     initialJoinTimerRef.current = window.setTimeout(() => {
       if (!partnerOnlineSeenRef.current) {
         postApi("/api/end-session", {
@@ -153,6 +151,7 @@ export function useChatSession(
               text: msg.text,
               createdAt:
                 typeof msg.createdAt === "number" ? msg.createdAt : Date.now(),
+              reactions: msg.reactions ?? {},
             }))
             .sort((a, b) => a.createdAt - b.createdAt);
           setMessages(parsed);
@@ -175,7 +174,6 @@ export function useChatSession(
               disconnectTimerRef.current = null;
             }
           } else if (partnerOnlineSeenRef.current) {
-            // Wait 12 seconds for mobile network reconnect before ending chat
             setPartnerReconnecting(true);
             if (!disconnectTimerRef.current) {
               disconnectTimerRef.current = window.setTimeout(() => {
@@ -337,6 +335,29 @@ export function useChatSession(
     }, 1800);
   }, [setTypingStatus]);
 
+  const toggleReaction = useCallback(
+    async (messageId: string, emoji: string) => {
+      if (!db || !activeSessionId || !uid || session?.status !== "active") {
+        return;
+      }
+      const target = messages.find((m) => m.id === messageId);
+      const currentEmoji = target?.reactions?.[uid];
+      const nextVal = currentEmoji === emoji ? null : emoji;
+      try {
+        await set(
+          ref(
+            db,
+            `sessions/${activeSessionId}/messages/${messageId}/reactions/${uid}`
+          ),
+          nextVal
+        );
+      } catch (err) {
+        console.error("Reaction failed:", err);
+      }
+    },
+    [activeSessionId, uid, session?.status, messages]
+  );
+
   const sendMessage = useCallback(
     async (rawText: string): Promise<boolean> => {
       if (!db || !activeSessionId || !uid) return false;
@@ -412,6 +433,7 @@ export function useChatSession(
     blockCurrentPartner,
     reportCurrentPartner,
     handleInputTyping,
+    toggleReaction,
     sendMessage,
   };
 }
