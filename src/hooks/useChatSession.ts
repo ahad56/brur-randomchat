@@ -1,439 +1,447 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  onDisconnect,
-  onValue,
-  push,
-  ref,
-  serverTimestamp,
-  set,
-  update,
-} from "firebase/database";
-import { auth, db } from "../lib/firebase";
-import type {
-  ChatMessage,
-  ChatSessionData,
-  ReportReason,
-} from "../types/chat";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Ban, Flag, LogOut, Send, SkipForward } from "lucide-react";
+import type { ChatMessage, ChatSessionData } from "../types/chat";
+import { Footer } from "./Footer";
 
-interface MatchResponse {
-  status: "searching" | "matched";
-  sessionId?: string;
+const REACTION_EMOJIS = ["❤️", "😂", "👍", "😮", "😢", "🔥"];
+
+interface PickerState {
+  msgId: string;
+  top: number;
+  left?: number;
+  right?: number;
 }
 
-async function postApi<T>(path: string, body: Record<string, unknown>): Promise<T> {
-  const user = auth?.currentUser;
-  if (!user) throw new Error("Anonymous session not ready.");
-  const token = await user.getIdToken();
+interface ChatViewProps {
+  uid: string;
+  session: ChatSessionData | null;
+  messages: ChatMessage[];
+  partnerTyping: boolean;
+  partnerReconnecting?: boolean;
+  actionLoading: boolean;
+  rateLimitWarning: string | null;
+  errorMsg: string | null;
+  onSendMessage: (text: string) => Promise<boolean>;
+  onToggleReaction: (messageId: string, emoji: string) => void;
+  onTyping: () => void;
+  onNext: () => void;
+  onLeave: () => void;
+  onOpenReport: () => void;
+  onOpenBlock: () => void;
+}
 
-  const response = await fetch(path, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(body),
-  });
-
-  const data = (await response.json().catch(() => ({}))) as T & {
-    error?: string;
-  };
-  if (!response.ok) {
-    throw new Error(data.error || "Request failed. Please try again.");
+function formatTime(ts: number): string {
+  try {
+    return new Date(ts).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
   }
-  return data;
 }
 
-export function useChatSession(
-  uid: string | null,
-  activeSessionId: string | null
-) {
-  const [session, setSession] = useState<ChatSessionData | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [partnerTyping, setPartnerTyping] = useState(false);
-  const [partnerReconnecting, setPartnerReconnecting] = useState(false);
-  const [actionLoading, setActionLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [rateLimitWarning, setRateLimitWarning] = useState<string | null>(null);
+export function ChatView({
+  uid,
+  session,
+  messages,
+  partnerTyping,
+  partnerReconnecting = false,
+  actionLoading,
+  rateLimitWarning,
+  errorMsg,
+  onSendMessage,
+  onToggleReaction,
+  onTyping,
+  onNext,
+  onLeave,
+  onOpenReport,
+  onOpenBlock,
+}: ChatViewProps) {
+  const [draft, setDraft] = useState("");
+  const [picker, setPicker] = useState<PickerState | null>(null);
+  const scrollBottomRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const pressTimerRef = useRef<number | null>(null);
 
-  const recentSendTimesRef = useRef<number[]>([]);
-  const typingTimeoutRef = useRef<number | null>(null);
-  const isTypingRef = useRef(false);
-  const partnerOnlineSeenRef = useRef(false);
-  const disconnectTimerRef = useRef<number | null>(null);
-  const initialJoinTimerRef = useRef<number | null>(null);
-
-  const partnerUid = useMemo(() => {
-    if (!session?.participants || !uid) return null;
-    return Object.keys(session.participants).find((k) => k !== uid) ?? null;
-  }, [session, uid]);
+  const isEnded = session?.status === "ended";
 
   useEffect(() => {
-    partnerOnlineSeenRef.current = false;
-    setPartnerReconnecting(false);
+    scrollBottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length, partnerTyping, isEnded]);
 
-    const clearTimers = () => {
-      if (disconnectTimerRef.current) {
-        window.clearTimeout(disconnectTimerRef.current);
-        disconnectTimerRef.current = null;
-      }
-      if (initialJoinTimerRef.current) {
-        window.clearTimeout(initialJoinTimerRef.current);
-        initialJoinTimerRef.current = null;
-      }
-    };
+  useEffect(() => {
+    if (isEnded) setPicker(null);
+  }, [isEnded]);
 
-    if (!db || !activeSessionId || !uid) {
-      clearTimers();
-      setSession(null);
-      setMessages([]);
-      setPartnerTyping(false);
-      return;
-    }
+  const openPickerForElement = (
+    msgId: string,
+    isMine: boolean,
+    el: HTMLElement
+  ) => {
+    const rect = el.getBoundingClientRect();
+    const pickerHeight = 50;
+    const safeBottomLimit = window.innerHeight - 90;
+    const top =
+      rect.bottom + 6 + pickerHeight <= safeBottomLimit
+        ? rect.bottom + 6
+        : Math.max(66, rect.top - pickerHeight - 6);
 
-    const connectedRef = ref(db, ".info/connected");
-    const mySessionOnlineRef = ref(
-      db,
-      `sessions/${activeSessionId}/online/${uid}`
-    );
-
-    const unsubConnected = onValue(connectedRef, (snap) => {
-      if (snap.val() === true) {
-        onDisconnect(mySessionOnlineRef).remove();
-        set(mySessionOnlineRef, true).catch(() => {});
-      }
-    });
-
-    initialJoinTimerRef.current = window.setTimeout(() => {
-      if (!partnerOnlineSeenRef.current) {
-        postApi("/api/end-session", {
-          sessionId: activeSessionId,
-          reason: "partner_disconnected",
-        }).catch(() => {});
-      }
-    }, 15000);
-
-    const sessionRef = ref(db, `sessions/${activeSessionId}`);
-    const unsubSession = onValue(
-      sessionRef,
-      (snap) => {
-        const val = snap.val() as
-          | (ChatSessionData & {
-              online?: Record<string, boolean>;
-              messages?: Record<string, Omit<ChatMessage, "id">>;
-            })
-          | null;
-
-        if (!val) {
-          clearTimers();
-          setSession((prev) =>
-            prev ? { ...prev, status: "ended", endReason: "ended" } : null
-          );
-          setPartnerTyping(false);
-          setPartnerReconnecting(false);
-          return;
-        }
-
-        setSession({
-          status: val.status,
-          createdAt: val.createdAt,
-          endedAt: val.endedAt,
-          endedBy: val.endedBy,
-          endReason: val.endReason,
-          participants: val.participants ?? {},
-          typing: val.typing ?? {},
-        });
-
-        if (val.status === "active" && val.messages) {
-          const parsed: ChatMessage[] = Object.entries(val.messages)
-            .map(([id, msg]) => ({
-              id,
-              senderId: msg.senderId,
-              text: msg.text,
-              createdAt:
-                typeof msg.createdAt === "number" ? msg.createdAt : Date.now(),
-              reactions: msg.reactions ?? {},
-            }))
-            .sort((a, b) => a.createdAt - b.createdAt);
-          setMessages(parsed);
-        }
-
-        const otherUid = Object.keys(val.participants ?? {}).find(
-          (k) => k !== uid
-        );
-
-        if (val.status === "active" && otherUid) {
-          if (val.online?.[otherUid] === true) {
-            partnerOnlineSeenRef.current = true;
-            setPartnerReconnecting(false);
-            if (initialJoinTimerRef.current) {
-              window.clearTimeout(initialJoinTimerRef.current);
-              initialJoinTimerRef.current = null;
-            }
-            if (disconnectTimerRef.current) {
-              window.clearTimeout(disconnectTimerRef.current);
-              disconnectTimerRef.current = null;
-            }
-          } else if (partnerOnlineSeenRef.current) {
-            setPartnerReconnecting(true);
-            if (!disconnectTimerRef.current) {
-              disconnectTimerRef.current = window.setTimeout(() => {
-                disconnectTimerRef.current = null;
-                partnerOnlineSeenRef.current = false;
-                setPartnerReconnecting(false);
-                postApi("/api/end-session", {
-                  sessionId: activeSessionId,
-                  reason: "partner_disconnected",
-                }).catch(() => {});
-              }, 12000);
-            }
-          }
-          setPartnerTyping(Boolean(val.typing?.[otherUid]));
-        } else {
-          clearTimers();
-          setPartnerTyping(false);
-          setPartnerReconnecting(false);
-        }
-      },
-      (err) => {
-        console.error("Session listener error:", err);
-        setErrorMsg("Connection interrupted. Please try starting a new chat.");
-      }
-    );
-
-    return () => {
-      clearTimers();
-      unsubConnected();
-      unsubSession();
-    };
-  }, [activeSessionId, uid]);
-
-  const clearLocalSession = useCallback(() => {
-    setSession(null);
-    setMessages([]);
-    setPartnerTyping(false);
-    setPartnerReconnecting(false);
-    setErrorMsg(null);
-    setRateLimitWarning(null);
-  }, []);
-
-  const startMatching = useCallback(
-    async (excludeUid?: string | null): Promise<MatchResponse> => {
-      setErrorMsg(null);
-      setActionLoading(true);
-      try {
-        return await postApi<MatchResponse>("/api/match", {
-          excludeUid: excludeUid ?? null,
-        });
-      } catch (err: unknown) {
-        const msg =
-          err instanceof Error ? err.message : "Could not join matching queue.";
-        setErrorMsg(msg);
-        throw err;
-      } finally {
-        setActionLoading(false);
-      }
-    },
-    []
-  );
-
-  const cancelSearching = useCallback(async () => {
-    setActionLoading(true);
-    try {
-      await postApi("/api/cancel", {});
-    } catch (err) {
-      console.error("Cancel search error:", err);
-    } finally {
-      setActionLoading(false);
-    }
-  }, []);
-
-  const endActiveSession = useCallback(
-    async (reason: "left" | "next" = "left") => {
-      if (!activeSessionId) return;
-      setActionLoading(true);
-      try {
-        await postApi("/api/end-session", {
-          sessionId: activeSessionId,
-          reason,
-        });
-      } catch (err) {
-        console.error("End session error:", err);
-      } finally {
-        setActionLoading(false);
-      }
-    },
-    [activeSessionId]
-  );
-
-  const blockCurrentPartner = useCallback(async () => {
-    if (!activeSessionId || !partnerUid) return;
-    setActionLoading(true);
-    try {
-      await postApi("/api/block", {
-        sessionId: activeSessionId,
-        targetUid: partnerUid,
+    if (isMine) {
+      setPicker({
+        msgId,
+        top,
+        right: Math.max(12, window.innerWidth - rect.right),
       });
-    } catch (err) {
-      console.error("Block partner error:", err);
-      setErrorMsg("Failed to block user. Please try again.");
-    } finally {
-      setActionLoading(false);
+    } else {
+      setPicker({
+        msgId,
+        top,
+        left: Math.max(12, rect.left),
+      });
     }
-  }, [activeSessionId, partnerUid]);
-
-  const reportCurrentPartner = useCallback(
-    async (
-      reason: ReportReason,
-      details: string,
-      alsoBlock: boolean
-    ): Promise<boolean> => {
-      if (!activeSessionId || !partnerUid) return false;
-      setActionLoading(true);
-      try {
-        await postApi("/api/report", {
-          sessionId: activeSessionId,
-          targetUid: partnerUid,
-          reason,
-          details: details.trim().slice(0, 300),
-          alsoBlock,
-        });
-        return true;
-      } catch (err: unknown) {
-        const msg =
-          err instanceof Error ? err.message : "Could not submit report.";
-        setErrorMsg(msg);
-        return false;
-      } finally {
-        setActionLoading(false);
-      }
-    },
-    [activeSessionId, partnerUid]
-  );
-
-  const setTypingStatus = useCallback(
-    (typing: boolean) => {
-      if (!db || !activeSessionId || !uid || session?.status !== "active") {
-        return;
-      }
-      if (isTypingRef.current === typing) return;
-      isTypingRef.current = typing;
-      set(
-        ref(db, `sessions/${activeSessionId}/typing/${uid}`),
-        typing
-      ).catch(() => {});
-    },
-    [activeSessionId, uid, session?.status]
-  );
-
-  const handleInputTyping = useCallback(() => {
-    setTypingStatus(true);
-    if (typingTimeoutRef.current) {
-      window.clearTimeout(typingTimeoutRef.current);
-    }
-    typingTimeoutRef.current = window.setTimeout(() => {
-      setTypingStatus(false);
-    }, 1800);
-  }, [setTypingStatus]);
-
-  const toggleReaction = useCallback(
-    async (messageId: string, emoji: string) => {
-      if (!db || !activeSessionId || !uid || session?.status !== "active") {
-        return;
-      }
-      const target = messages.find((m) => m.id === messageId);
-      const currentEmoji = target?.reactions?.[uid];
-      const nextVal = currentEmoji === emoji ? null : emoji;
-      try {
-        await set(
-          ref(
-            db,
-            `sessions/${activeSessionId}/messages/${messageId}/reactions/${uid}`
-          ),
-          nextVal
-        );
-      } catch (err) {
-        console.error("Reaction failed:", err);
-      }
-    },
-    [activeSessionId, uid, session?.status, messages]
-  );
-
-  const sendMessage = useCallback(
-    async (rawText: string): Promise<boolean> => {
-      if (!db || !activeSessionId || !uid) return false;
-      if (session?.status !== "active") return false;
-
-      const text = rawText.trim();
-      if (!text) return false;
-      if (text.length > 1000) {
-        setRateLimitWarning("Message cannot exceed 1000 characters.");
-        return false;
-      }
-
-      const now = Date.now();
-      const recent = recentSendTimesRef.current.filter((t) => now - t < 5000);
-      if (
-        recent.length >= 6 ||
-        (recent.length > 0 && now - recent[recent.length - 1] < 400)
-      ) {
-        setRateLimitWarning(
-          "You are sending messages too quickly. Please slow down."
-        );
-        window.setTimeout(() => setRateLimitWarning(null), 2500);
-        return false;
-      }
-
-      recent.push(now);
-      recentSendTimesRef.current = recent;
-      setRateLimitWarning(null);
-
-      if (typingTimeoutRef.current) {
-        window.clearTimeout(typingTimeoutRef.current);
-      }
-      isTypingRef.current = false;
-
-      const newMsgRef = push(ref(db, `sessions/${activeSessionId}/messages`));
-      if (!newMsgRef.key) return false;
-
-      try {
-        await update(ref(db), {
-          [`sessions/${activeSessionId}/messages/${newMsgRef.key}`]: {
-            senderId: uid,
-            text,
-            createdAt: serverTimestamp(),
-          },
-          [`sessions/${activeSessionId}/lastMsgAt/${uid}`]: serverTimestamp(),
-          [`sessions/${activeSessionId}/typing/${uid}`]: false,
-        });
-        return true;
-      } catch (err) {
-        console.error("Send message failed:", err);
-        setRateLimitWarning("Message could not be sent. Please wait a moment.");
-        window.setTimeout(() => setRateLimitWarning(null), 2500);
-        return false;
-      }
-    },
-    [activeSessionId, uid, session?.status]
-  );
-
-  return {
-    session,
-    messages,
-    partnerUid,
-    partnerTyping,
-    partnerReconnecting,
-    actionLoading,
-    errorMsg,
-    rateLimitWarning,
-    setErrorMsg,
-    clearLocalSession,
-    startMatching,
-    cancelSearching,
-    endActiveSession,
-    blockCurrentPartner,
-    reportCurrentPartner,
-    handleInputTyping,
-    toggleReaction,
-    sendMessage,
   };
+
+  const cancelLongPress = () => {
+    if (pressTimerRef.current) {
+      window.clearTimeout(pressTimerRef.current);
+      pressTimerRef.current = null;
+    }
+  };
+
+  const startLongPress = (
+    msgId: string,
+    isMine: boolean,
+    el: HTMLElement
+  ) => {
+    if (isEnded) return;
+    cancelLongPress();
+    pressTimerRef.current = window.setTimeout(() => {
+      pressTimerRef.current = null;
+      if (typeof navigator !== "undefined" && navigator.vibrate) {
+        navigator.vibrate(15);
+      }
+      openPickerForElement(msgId, isMine, el);
+    }, 420);
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!draft.trim() || isEnded) return;
+    const ok = await onSendMessage(draft);
+    if (ok) {
+      setDraft("");
+      inputRef.current?.focus();
+    }
+  };
+
+  const endStatusMessage = (() => {
+    if (!isEnded) return null;
+    if (session?.endReason === "partner_disconnected") {
+      return "Stranger disconnected.";
+    }
+    if (session?.endedBy && session.endedBy !== uid) {
+      return "Stranger has left the chat.";
+    }
+    return "You ended this conversation.";
+  })();
+
+  const activePickerMsg = picker
+    ? messages.find((m) => m.id === picker.msgId)
+    : null;
+
+  return (
+    <div className="mx-auto flex h-[100dvh] w-full max-w-3xl flex-col bg-navy-950">
+      <header className="flex shrink-0 items-center justify-between border-b border-white/10 bg-navy-900/95 px-3 py-3 backdrop-blur-md sm:px-5">
+        <div className="flex items-center gap-2.5">
+          <span
+            className={`h-2.5 w-2.5 rounded-full ${
+              isEnded
+                ? "bg-slate-500"
+                : partnerReconnecting
+                ? "animate-pulse bg-amber-400"
+                : "bg-emerald-400"
+            }`}
+          />
+          <div>
+            <p className="text-sm font-semibold text-white">
+              {isEnded
+                ? "Disconnected"
+                : partnerReconnecting
+                ? "Reconnecting..."
+                : "Connected"}
+            </p>
+            <p className="text-[11px] text-slate-400">
+              BRUR RandomChat · Anonymous
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          {!isEnded && (
+            <>
+              <button
+                type="button"
+                onClick={onOpenReport}
+                disabled={actionLoading}
+                title="Report user"
+                className="flex items-center gap-1 rounded-lg border border-white/10 bg-navy-950 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-white/25 hover:text-white disabled:opacity-50"
+              >
+                <Flag className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Report</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenBlock}
+                disabled={actionLoading}
+                title="Block user"
+                className="flex items-center gap-1 rounded-lg border border-white/10 bg-navy-950 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-red-400/40 hover:text-red-200 disabled:opacity-50"
+              >
+                <Ban className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Block</span>
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={onNext}
+            disabled={actionLoading}
+            className="flex items-center gap-1 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-navy-950 transition hover:bg-slate-200 disabled:opacity-50"
+          >
+            <SkipForward className="h-3.5 w-3.5" />
+            <span>Next</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onLeave}
+            disabled={actionLoading}
+            className="flex items-center gap-1 rounded-lg border border-white/15 bg-navy-850 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-white/30 hover:text-white disabled:opacity-50"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Leave Chat</span>
+          </button>
+        </div>
+      </header>
+
+      <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-5">
+        <div className="mx-auto flex max-w-2xl flex-col gap-3">
+          <div className="my-2 text-center">
+            <span className="inline-block rounded-full border border-white/10 bg-navy-900 px-3.5 py-1 text-xs text-slate-300">
+              Connected with a random student. Press &amp; hold any message to react.
+            </span>
+          </div>
+
+          {messages.map((msg) => {
+            const isMine = msg.senderId === uid;
+            const myReaction = msg.reactions?.[uid];
+            const reactionEntries = Object.values(msg.reactions ?? {});
+            const grouped = reactionEntries.reduce<Record<string, number>>(
+              (acc, emoji) => {
+                acc[emoji] = (acc[emoji] || 0) + 1;
+                return acc;
+              },
+              {}
+            );
+            const hasReactions = Object.keys(grouped).length > 0;
+            const isSelected = picker?.msgId === msg.id && !isEnded;
+
+            return (
+              <div
+                key={msg.id}
+                className={`animate-msg-in flex flex-col ${
+                  isMine ? "items-end" : "items-start"
+                }`}
+              >
+                <div
+                  onTouchStart={(e) =>
+                    startLongPress(msg.id, isMine, e.currentTarget)
+                  }
+                  onTouchEnd={cancelLongPress}
+                  onTouchCancel={cancelLongPress}
+                  onTouchMove={cancelLongPress}
+                  onMouseDown={(e) =>
+                    startLongPress(msg.id, isMine, e.currentTarget)
+                  }
+                  onMouseUp={cancelLongPress}
+                  onMouseLeave={cancelLongPress}
+                  onContextMenu={(e) => {
+                    if (!isEnded) {
+                      e.preventDefault();
+                      openPickerForElement(msg.id, isMine, e.currentTarget);
+                    }
+                  }}
+                  style={{ WebkitTouchCallout: "none" }}
+                  className={`select-none max-w-[82%] break-words rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed transition sm:max-w-[72%] ${
+                    isSelected ? "scale-[0.97] ring-2 ring-white/50" : ""
+                  } ${
+                    isMine
+                      ? "rounded-br-sm bg-white text-navy-950"
+                      : "rounded-bl-sm border border-white/10 bg-navy-850 text-white"
+                  }`}
+                >
+                  <p className="whitespace-pre-wrap">{msg.text}</p>
+                </div>
+
+                {hasReactions && (
+                  <div
+                    className={`-mt-1.5 z-10 flex flex-wrap gap-1 ${
+                      isMine ? "pr-2" : "pl-2"
+                    }`}
+                  >
+                    {Object.entries(grouped).map(([emoji, count]) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        disabled={isEnded}
+                        onClick={() => onToggleReaction(msg.id, emoji)}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs shadow-sm transition ${
+                          myReaction === emoji
+                            ? "border-white/40 bg-navy-800 text-white"
+                            : "border-white/15 bg-navy-900 text-slate-200"
+                        }`}
+                      >
+                        <span>{emoji}</span>
+                        {count > 1 && (
+                          <span className="text-[10px] font-medium">
+                            {count}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <span className="mt-1 px-1 text-[10px] text-slate-500">
+                  {formatTime(msg.createdAt)}
+                </span>
+              </div>
+            );
+          })}
+
+          {partnerTyping && !isEnded && (
+            <div className="animate-fade-in flex items-start">
+              <div className="flex items-center gap-1 rounded-2xl rounded-bl-sm border border-white/10 bg-navy-850 px-3.5 py-3">
+                <span className="typing-dot-1 h-1.5 w-1.5 rounded-full bg-slate-300" />
+                <span className="typing-dot-2 h-1.5 w-1.5 rounded-full bg-slate-300" />
+                <span className="typing-dot-3 h-1.5 w-1.5 rounded-full bg-slate-300" />
+              </div>
+            </div>
+          )}
+
+          {isEnded && (
+            <div className="animate-fade-in my-4 rounded-2xl border border-white/10 bg-navy-900 p-4 text-center">
+              <p className="text-sm font-medium text-slate-200">
+                {endStatusMessage}
+              </p>
+              <div className="mt-3 flex items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={onNext}
+                  disabled={actionLoading}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-xs font-semibold text-navy-950 transition hover:bg-slate-200"
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                  <span>Find New Stranger</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onLeave}
+                  disabled={actionLoading}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-navy-950 px-4 py-2 text-xs font-medium text-slate-200 transition hover:border-white/30 hover:text-white"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>Leave Chat</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div ref={scrollBottomRef} />
+        </div>
+      </div>
+
+      {/* Floating Emoji Reaction Bar positioned directly under the pressed message */}
+      {picker && !isEnded && (
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-black/35"
+            onClick={() => setPicker(null)}
+          />
+          <div
+            style={{
+              top: `${picker.top}px`,
+              ...(picker.left !== undefined ? { left: `${picker.left}px` } : {}),
+              ...(picker.right !== undefined
+                ? { right: `${picker.right}px` }
+                : {}),
+            }}
+            className="animate-fade-in fixed z-50 flex max-w-[calc(100vw-24px)] items-center gap-1 rounded-full border border-white/20 bg-navy-900 px-2.5 py-1.5 shadow-2xl"
+          >
+            {REACTION_EMOJIS.map((emoji) => {
+              const selected = activePickerMsg?.reactions?.[uid] === emoji;
+              return (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => {
+                    const targetId = picker.msgId;
+                    setPicker(null);
+                    onToggleReaction(targetId, emoji);
+                  }}
+                  className={`flex h-9 w-9 items-center justify-center rounded-full text-xl transition active:scale-90 ${
+                    selected ? "bg-white/25" : "hover:bg-white/10"
+                  }`}
+                >
+                  {emoji}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+
+      {(rateLimitWarning || errorMsg) && (
+        <div className="mx-auto w-full max-w-2xl px-3 pb-1 sm:px-5">
+          <div className="rounded-lg border border-amber-400/30 bg-amber-950/50 px-3 py-1.5 text-center text-xs text-amber-200">
+            {rateLimitWarning || errorMsg}
+          </div>
+        </div>
+      )}
+
+      <form
+        onSubmit={handleSubmit}
+        className="shrink-0 border-t border-white/10 bg-navy-900/95 px-3 py-2.5 sm:px-5"
+      >
+        <div className="mx-auto flex max-w-2xl items-center gap-2">
+          <input
+            ref={inputRef}
+            type="text"
+            value={draft}
+            disabled={isEnded}
+            maxLength={1000}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              if (e.target.value.trim()) {
+                onTyping();
+              }
+            }}
+            placeholder={isEnded ? "Chat has ended" : "Type a message..."}
+            className="flex-1 rounded-xl border border-white/15 bg-navy-950 px-4 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition focus:border-white/40 disabled:cursor-not-allowed disabled:opacity-50"
+          />
+          <button
+            type="submit"
+            disabled={isEnded || !draft.trim()}
+            aria-label="Send message"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-navy-950 transition hover:bg-slate-200 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Send className="h-4 w-4" />
+          </button>
+        </div>
+      </form>
+
+      <Footer compact />
+    </div>
+  );
 }
