@@ -3,6 +3,8 @@ import { Ban, Flag, LogOut, Send, SkipForward } from "lucide-react";
 import type { ChatMessage, ChatSessionData } from "../types/chat";
 import { Footer } from "./Footer";
 
+const REACTION_EMOJIS = ["❤️", "😂", "👍", "😮", "😢", "🔥"];
+
 interface ChatViewProps {
   uid: string;
   session: ChatSessionData | null;
@@ -13,6 +15,7 @@ interface ChatViewProps {
   rateLimitWarning: string | null;
   errorMsg: string | null;
   onSendMessage: (text: string) => Promise<boolean>;
+  onToggleReaction: (messageId: string, emoji: string) => void;
   onTyping: () => void;
   onNext: () => void;
   onLeave: () => void;
@@ -41,6 +44,7 @@ export function ChatView({
   rateLimitWarning,
   errorMsg,
   onSendMessage,
+  onToggleReaction,
   onTyping,
   onNext,
   onLeave,
@@ -48,14 +52,39 @@ export function ChatView({
   onOpenBlock,
 }: ChatViewProps) {
   const [draft, setDraft] = useState("");
+  const [pickerMsgId, setPickerMsgId] = useState<string | null>(null);
   const scrollBottomRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const pressTimerRef = useRef<number | null>(null);
 
   const isEnded = session?.status === "ended";
 
   useEffect(() => {
     scrollBottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, partnerTyping, isEnded]);
+
+  useEffect(() => {
+    if (isEnded) setPickerMsgId(null);
+  }, [isEnded]);
+
+  const cancelLongPress = () => {
+    if (pressTimerRef.current) {
+      window.clearTimeout(pressTimerRef.current);
+      pressTimerRef.current = null;
+    }
+  };
+
+  const startLongPress = (msgId: string) => {
+    if (isEnded) return;
+    cancelLongPress();
+    pressTimerRef.current = window.setTimeout(() => {
+      pressTimerRef.current = null;
+      if (typeof navigator !== "undefined" && navigator.vibrate) {
+        navigator.vibrate(15);
+      }
+      setPickerMsgId(msgId);
+    }, 420);
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -153,25 +182,88 @@ export function ChatView({
         </div>
       </header>
 
+      {/* Backdrop to close emoji picker */}
+      {pickerMsgId && (
+        <div
+          className="fixed inset-0 z-30"
+          onClick={() => setPickerMsgId(null)}
+        />
+      )}
+
       <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-5">
-        <div className="mx-auto flex max-w-2xl flex-col gap-2.5">
+        <div className="mx-auto flex max-w-2xl flex-col gap-3">
           <div className="my-2 text-center">
             <span className="inline-block rounded-full border border-white/10 bg-navy-900 px-3.5 py-1 text-xs text-slate-300">
-              You are now connected with a random student. Say hello!
+              Connected with a random student. Press &amp; hold any message to react.
             </span>
           </div>
 
           {messages.map((msg) => {
             const isMine = msg.senderId === uid;
+            const myReaction = msg.reactions?.[uid];
+            const reactionEntries = Object.values(msg.reactions ?? {});
+            const grouped = reactionEntries.reduce<Record<string, number>>(
+              (acc, emoji) => {
+                acc[emoji] = (acc[emoji] || 0) + 1;
+                return acc;
+              },
+              {}
+            );
+            const hasReactions = Object.keys(grouped).length > 0;
+            const showPicker = pickerMsgId === msg.id && !isEnded;
+
             return (
               <div
                 key={msg.id}
-                className={`animate-msg-in flex flex-col ${
+                className={`animate-msg-in relative flex flex-col ${
                   isMine ? "items-end" : "items-start"
                 }`}
               >
+                {/* Floating Emoji Picker on Press & Hold */}
+                {showPicker && (
+                  <div
+                    className={`animate-fade-in absolute -top-12 z-40 flex items-center gap-1 rounded-full border border-white/20 bg-navy-900 px-2.5 py-1.5 shadow-xl ${
+                      isMine ? "right-0" : "left-0"
+                    }`}
+                  >
+                    {REACTION_EMOJIS.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => {
+                          onToggleReaction(msg.id, emoji);
+                          setPickerMsgId(null);
+                        }}
+                        className={`flex h-8 w-8 items-center justify-center rounded-full text-lg transition active:scale-90 ${
+                          myReaction === emoji
+                            ? "bg-white/20"
+                            : "hover:bg-white/10"
+                        }`}
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <div
-                  className={`max-w-[82%] break-words rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed sm:max-w-[72%] ${
+                  onTouchStart={() => startLongPress(msg.id)}
+                  onTouchEnd={cancelLongPress}
+                  onTouchCancel={cancelLongPress}
+                  onTouchMove={cancelLongPress}
+                  onMouseDown={() => startLongPress(msg.id)}
+                  onMouseUp={cancelLongPress}
+                  onMouseLeave={cancelLongPress}
+                  onContextMenu={(e) => {
+                    if (!isEnded) {
+                      e.preventDefault();
+                      setPickerMsgId(msg.id);
+                    }
+                  }}
+                  style={{ WebkitTouchCallout: "none" }}
+                  className={`select-none max-w-[82%] break-words rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed transition sm:max-w-[72%] ${
+                    showPicker ? "scale-[0.97]" : ""
+                  } ${
                     isMine
                       ? "rounded-br-sm bg-white text-navy-950"
                       : "rounded-bl-sm border border-white/10 bg-navy-850 text-white"
@@ -179,6 +271,37 @@ export function ChatView({
                 >
                   <p className="whitespace-pre-wrap">{msg.text}</p>
                 </div>
+
+                {/* Reaction Pills */}
+                {hasReactions && (
+                  <div
+                    className={`-mt-1.5 z-10 flex flex-wrap gap-1 ${
+                      isMine ? "pr-2" : "pl-2"
+                    }`}
+                  >
+                    {Object.entries(grouped).map(([emoji, count]) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        disabled={isEnded}
+                        onClick={() => onToggleReaction(msg.id, emoji)}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs shadow-sm transition ${
+                          myReaction === emoji
+                            ? "border-white/40 bg-navy-800 text-white"
+                            : "border-white/15 bg-navy-900 text-slate-200"
+                        }`}
+                      >
+                        <span>{emoji}</span>
+                        {count > 1 && (
+                          <span className="text-[10px] font-medium">
+                            {count}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <span className="mt-1 px-1 text-[10px] text-slate-500">
                   {formatTime(msg.createdAt)}
                 </span>
