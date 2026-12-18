@@ -3,7 +3,14 @@ import { Ban, Flag, LogOut, Send, SkipForward } from "lucide-react";
 import type { ChatMessage, ChatSessionData } from "../types/chat";
 import { Footer } from "./Footer";
 
-const REACTION_EMOJIS = ["❤️", "🐸", "😂", "👍", "😮", "😢", "🔥"];
+const REACTION_EMOJIS = ["❤️", "😂", "🐸",  "👍", "😮", "😢", "🔥"];
+
+interface PickerState {
+  msgId: string;
+  top: number;
+  left?: number;
+  right?: number;
+}
 
 interface ChatViewProps {
   uid: string;
@@ -52,7 +59,7 @@ export function ChatView({
   onOpenBlock,
 }: ChatViewProps) {
   const [draft, setDraft] = useState("");
-  const [pickerMsgId, setPickerMsgId] = useState<string | null>(null);
+  const [picker, setPicker] = useState<PickerState | null>(null);
   const scrollBottomRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const pressTimerRef = useRef<number | null>(null);
@@ -64,8 +71,36 @@ export function ChatView({
   }, [messages.length, partnerTyping, isEnded]);
 
   useEffect(() => {
-    if (isEnded) setPickerMsgId(null);
+    if (isEnded) setPicker(null);
   }, [isEnded]);
+
+  const openPickerForElement = (
+    msgId: string,
+    isMine: boolean,
+    el: HTMLElement
+  ) => {
+    const rect = el.getBoundingClientRect();
+    const pickerHeight = 50;
+    const safeBottomLimit = window.innerHeight - 90;
+    const top =
+      rect.bottom + 6 + pickerHeight <= safeBottomLimit
+        ? rect.bottom + 6
+        : Math.max(66, rect.top - pickerHeight - 6);
+
+    if (isMine) {
+      setPicker({
+        msgId,
+        top,
+        right: Math.max(12, window.innerWidth - rect.right),
+      });
+    } else {
+      setPicker({
+        msgId,
+        top,
+        left: Math.max(12, rect.left),
+      });
+    }
+  };
 
   const cancelLongPress = () => {
     if (pressTimerRef.current) {
@@ -74,7 +109,11 @@ export function ChatView({
     }
   };
 
-  const startLongPress = (msgId: string) => {
+  const startLongPress = (
+    msgId: string,
+    isMine: boolean,
+    el: HTMLElement
+  ) => {
     if (isEnded) return;
     cancelLongPress();
     pressTimerRef.current = window.setTimeout(() => {
@@ -82,7 +121,7 @@ export function ChatView({
       if (typeof navigator !== "undefined" && navigator.vibrate) {
         navigator.vibrate(15);
       }
-      setPickerMsgId(msgId);
+      openPickerForElement(msgId, isMine, el);
     }, 420);
   };
 
@@ -107,8 +146,8 @@ export function ChatView({
     return "You ended this conversation.";
   })();
 
-  const activePickerMsg = pickerMsgId
-    ? messages.find((m) => m.id === pickerMsgId)
+  const activePickerMsg = picker
+    ? messages.find((m) => m.id === picker.msgId)
     : null;
 
   return (
@@ -206,7 +245,7 @@ export function ChatView({
               {}
             );
             const hasReactions = Object.keys(grouped).length > 0;
-            const isSelected = pickerMsgId === msg.id && !isEnded;
+            const isSelected = picker?.msgId === msg.id && !isEnded;
 
             return (
               <div
@@ -216,17 +255,21 @@ export function ChatView({
                 }`}
               >
                 <div
-                  onTouchStart={() => startLongPress(msg.id)}
+                  onTouchStart={(e) =>
+                    startLongPress(msg.id, isMine, e.currentTarget)
+                  }
                   onTouchEnd={cancelLongPress}
                   onTouchCancel={cancelLongPress}
                   onTouchMove={cancelLongPress}
-                  onMouseDown={() => startLongPress(msg.id)}
+                  onMouseDown={(e) =>
+                    startLongPress(msg.id, isMine, e.currentTarget)
+                  }
                   onMouseUp={cancelLongPress}
                   onMouseLeave={cancelLongPress}
                   onContextMenu={(e) => {
                     if (!isEnded) {
                       e.preventDefault();
-                      setPickerMsgId(msg.id);
+                      openPickerForElement(msg.id, isMine, e.currentTarget);
                     }
                   }}
                   style={{ WebkitTouchCallout: "none" }}
@@ -319,14 +362,23 @@ export function ChatView({
         </div>
       </div>
 
-      {/* Floating Emoji Reaction Bar (Top-level z-50, never blocked) */}
-      {pickerMsgId && !isEnded && (
+      {/* Floating Emoji Reaction Bar positioned directly under the pressed message */}
+      {picker && !isEnded && (
         <>
           <div
             className="fixed inset-0 z-40 bg-black/35"
-            onClick={() => setPickerMsgId(null)}
+            onClick={() => setPicker(null)}
           />
-          <div className="animate-fade-in fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/20 bg-navy-900 px-3 py-2 shadow-2xl">
+          <div
+            style={{
+              top: `${picker.top}px`,
+              ...(picker.left !== undefined ? { left: `${picker.left}px` } : {}),
+              ...(picker.right !== undefined
+                ? { right: `${picker.right}px` }
+                : {}),
+            }}
+            className="animate-fade-in fixed z-50 flex max-w-[calc(100vw-24px)] items-center gap-1 rounded-full border border-white/20 bg-navy-900 px-2.5 py-1.5 shadow-2xl"
+          >
             {REACTION_EMOJIS.map((emoji) => {
               const selected = activePickerMsg?.reactions?.[uid] === emoji;
               return (
@@ -334,8 +386,8 @@ export function ChatView({
                   key={emoji}
                   type="button"
                   onClick={() => {
-                    const targetId = pickerMsgId;
-                    setPickerMsgId(null);
+                    const targetId = picker.msgId;
+                    setPicker(null);
                     onToggleReaction(targetId, emoji);
                   }}
                   className={`flex h-9 w-9 items-center justify-center rounded-full text-xl transition active:scale-90 ${
