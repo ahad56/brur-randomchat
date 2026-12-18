@@ -36,6 +36,7 @@ export default function App() {
     messages,
     partnerUid,
     partnerTyping,
+    partnerReconnecting,
     actionLoading,
     errorMsg,
     rateLimitWarning,
@@ -155,6 +156,7 @@ export default function App() {
           session={session}
           messages={messages}
           partnerTyping={partnerTyping}
+          partnerReconnecting={partnerReconnecting}
           actionLoading={actionLoading}
           rateLimitWarning={rateLimitWarning}
           errorMsg={errorMsg}
