@@ -107,6 +107,10 @@ export function ChatView({
     return "You ended this conversation.";
   })();
 
+  const activePickerMsg = pickerMsgId
+    ? messages.find((m) => m.id === pickerMsgId)
+    : null;
+
   return (
     <div className="mx-auto flex h-[100dvh] w-full max-w-3xl flex-col bg-navy-950">
       <header className="flex shrink-0 items-center justify-between border-b border-white/10 bg-navy-900/95 px-3 py-3 backdrop-blur-md sm:px-5">
@@ -182,14 +186,6 @@ export function ChatView({
         </div>
       </header>
 
-      {/* Backdrop to close emoji picker */}
-      {pickerMsgId && (
-        <div
-          className="fixed inset-0 z-30"
-          onClick={() => setPickerMsgId(null)}
-        />
-      )}
-
       <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-5">
         <div className="mx-auto flex max-w-2xl flex-col gap-3">
           <div className="my-2 text-center">
@@ -210,42 +206,15 @@ export function ChatView({
               {}
             );
             const hasReactions = Object.keys(grouped).length > 0;
-            const showPicker = pickerMsgId === msg.id && !isEnded;
+            const isSelected = pickerMsgId === msg.id && !isEnded;
 
             return (
               <div
                 key={msg.id}
-                className={`animate-msg-in relative flex flex-col ${
+                className={`animate-msg-in flex flex-col ${
                   isMine ? "items-end" : "items-start"
                 }`}
               >
-                {/* Floating Emoji Picker on Press & Hold */}
-                {showPicker && (
-                  <div
-                    className={`animate-fade-in absolute -top-12 z-40 flex items-center gap-1 rounded-full border border-white/20 bg-navy-900 px-2.5 py-1.5 shadow-xl ${
-                      isMine ? "right-0" : "left-0"
-                    }`}
-                  >
-                    {REACTION_EMOJIS.map((emoji) => (
-                      <button
-                        key={emoji}
-                        type="button"
-                        onClick={() => {
-                          onToggleReaction(msg.id, emoji);
-                          setPickerMsgId(null);
-                        }}
-                        className={`flex h-8 w-8 items-center justify-center rounded-full text-lg transition active:scale-90 ${
-                          myReaction === emoji
-                            ? "bg-white/20"
-                            : "hover:bg-white/10"
-                        }`}
-                      >
-                        {emoji}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
                 <div
                   onTouchStart={() => startLongPress(msg.id)}
                   onTouchEnd={cancelLongPress}
@@ -262,7 +231,7 @@ export function ChatView({
                   }}
                   style={{ WebkitTouchCallout: "none" }}
                   className={`select-none max-w-[82%] break-words rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed transition sm:max-w-[72%] ${
-                    showPicker ? "scale-[0.97]" : ""
+                    isSelected ? "scale-[0.97] ring-2 ring-white/50" : ""
                   } ${
                     isMine
                       ? "rounded-br-sm bg-white text-navy-950"
@@ -272,7 +241,6 @@ export function ChatView({
                   <p className="whitespace-pre-wrap">{msg.text}</p>
                 </div>
 
-                {/* Reaction Pills */}
                 {hasReactions && (
                   <div
                     className={`-mt-1.5 z-10 flex flex-wrap gap-1 ${
@@ -350,6 +318,37 @@ export function ChatView({
           <div ref={scrollBottomRef} />
         </div>
       </div>
+
+      {/* Floating Emoji Reaction Bar (Top-level z-50, never blocked) */}
+      {pickerMsgId && !isEnded && (
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-black/35"
+            onClick={() => setPickerMsgId(null)}
+          />
+          <div className="animate-fade-in fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/20 bg-navy-900 px-3 py-2 shadow-2xl">
+            {REACTION_EMOJIS.map((emoji) => {
+              const selected = activePickerMsg?.reactions?.[uid] === emoji;
+              return (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => {
+                    const targetId = pickerMsgId;
+                    setPickerMsgId(null);
+                    onToggleReaction(targetId, emoji);
+                  }}
+                  className={`flex h-9 w-9 items-center justify-center rounded-full text-xl transition active:scale-90 ${
+                    selected ? "bg-white/25" : "hover:bg-white/10"
+                  }`}
+                >
+                  {emoji}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
 
       {(rateLimitWarning || errorMsg) && (
         <div className="mx-auto w-full max-w-2xl px-3 pb-1 sm:px-5">
