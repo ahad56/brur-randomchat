@@ -50,6 +50,7 @@ export function useChatSession(
   const [session, setSession] = useState<ChatSessionData | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [partnerTyping, setPartnerTyping] = useState(false);
+  const [partnerReconnecting, setPartnerReconnecting] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [rateLimitWarning, setRateLimitWarning] = useState<string | null>(null);
@@ -58,6 +59,8 @@ export function useChatSession(
   const typingTimeoutRef = useRef<number | null>(null);
   const isTypingRef = useRef(false);
   const partnerOnlineSeenRef = useRef(false);
+  const disconnectTimerRef = useRef<number | null>(null);
+  const initialJoinTimerRef = useRef<number | null>(null);
 
   const partnerUid = useMemo(() => {
     if (!session?.participants || !uid) return null;
@@ -66,20 +69,50 @@ export function useChatSession(
 
   useEffect(() => {
     partnerOnlineSeenRef.current = false;
+    setPartnerReconnecting(false);
+
+    const clearTimers = () => {
+      if (disconnectTimerRef.current) {
+        window.clearTimeout(disconnectTimerRef.current);
+        disconnectTimerRef.current = null;
+      }
+      if (initialJoinTimerRef.current) {
+        window.clearTimeout(initialJoinTimerRef.current);
+        initialJoinTimerRef.current = null;
+      }
+    };
 
     if (!db || !activeSessionId || !uid) {
+      clearTimers();
       setSession(null);
       setMessages([]);
       setPartnerTyping(false);
       return;
     }
 
+    // Re-register session online presence on every reconnect
+    const connectedRef = ref(db, ".info/connected");
     const mySessionOnlineRef = ref(
       db,
       `sessions/${activeSessionId}/online/${uid}`
     );
-    onDisconnect(mySessionOnlineRef).remove();
-    set(mySessionOnlineRef, true).catch(() => {});
+
+    const unsubConnected = onValue(connectedRef, (snap) => {
+      if (snap.val() === true) {
+        onDisconnect(mySessionOnlineRef).remove();
+        set(mySessionOnlineRef, true).catch(() => {});
+      }
+    });
+
+    // Fallback if matched partner never joins within 15s
+    initialJoinTimerRef.current = window.setTimeout(() => {
+      if (!partnerOnlineSeenRef.current) {
+        postApi("/api/end-session", {
+          sessionId: activeSessionId,
+          reason: "partner_disconnected",
+        }).catch(() => {});
+      }
+    }, 15000);
 
     const sessionRef = ref(db, `sessions/${activeSessionId}`);
     const unsubSession = onValue(
@@ -93,10 +126,12 @@ export function useChatSession(
           | null;
 
         if (!val) {
+          clearTimers();
           setSession((prev) =>
             prev ? { ...prev, status: "ended", endReason: "ended" } : null
           );
           setPartnerTyping(false);
+          setPartnerReconnecting(false);
           return;
         }
 
@@ -130,16 +165,35 @@ export function useChatSession(
         if (val.status === "active" && otherUid) {
           if (val.online?.[otherUid] === true) {
             partnerOnlineSeenRef.current = true;
+            setPartnerReconnecting(false);
+            if (initialJoinTimerRef.current) {
+              window.clearTimeout(initialJoinTimerRef.current);
+              initialJoinTimerRef.current = null;
+            }
+            if (disconnectTimerRef.current) {
+              window.clearTimeout(disconnectTimerRef.current);
+              disconnectTimerRef.current = null;
+            }
           } else if (partnerOnlineSeenRef.current) {
-            partnerOnlineSeenRef.current = false;
-            postApi("/api/end-session", {
-              sessionId: activeSessionId,
-              reason: "partner_disconnected",
-            }).catch(() => {});
+            // Wait 12 seconds for mobile network reconnect before ending chat
+            setPartnerReconnecting(true);
+            if (!disconnectTimerRef.current) {
+              disconnectTimerRef.current = window.setTimeout(() => {
+                disconnectTimerRef.current = null;
+                partnerOnlineSeenRef.current = false;
+                setPartnerReconnecting(false);
+                postApi("/api/end-session", {
+                  sessionId: activeSessionId,
+                  reason: "partner_disconnected",
+                }).catch(() => {});
+              }, 12000);
+            }
           }
           setPartnerTyping(Boolean(val.typing?.[otherUid]));
         } else {
+          clearTimers();
           setPartnerTyping(false);
+          setPartnerReconnecting(false);
         }
       },
       (err) => {
@@ -149,6 +203,8 @@ export function useChatSession(
     );
 
     return () => {
+      clearTimers();
+      unsubConnected();
       unsubSession();
     };
   }, [activeSessionId, uid]);
@@ -157,6 +213,7 @@ export function useChatSession(
     setSession(null);
     setMessages([]);
     setPartnerTyping(false);
+    setPartnerReconnecting(false);
     setErrorMsg(null);
     setRateLimitWarning(null);
   }, []);
@@ -343,6 +400,7 @@ export function useChatSession(
     messages,
     partnerUid,
     partnerTyping,
+    partnerReconnecting,
     actionLoading,
     errorMsg,
     rateLimitWarning,
