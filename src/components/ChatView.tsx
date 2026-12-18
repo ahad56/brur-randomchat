@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Ban, Flag, LogOut, Send, SkipForward } from "lucide-react";
+import { Ban, Flag, Loader2, LogOut, Send, SkipForward } from "lucide-react";
 import type { ChatMessage, ChatSessionData } from "../types/chat";
 import { Footer } from "./Footer";
 
-const REACTION_EMOJIS = ["❤️", "😂", "🐸",  "👍", "😮", "😢", "🔥"];
+const REACTION_EMOJIS = ["❤️", "😂", "🐸", "👍", "😮", "😢", "🔥"];
 
 interface PickerState {
   msgId: string;
@@ -168,7 +168,7 @@ export function ChatView({
               {isEnded
                 ? "Disconnected"
                 : partnerReconnecting
-                ? "Reconnecting..."
+                ? "Waiting for partner..."
                 : "Connected"}
             </p>
             <p className="text-[11px] text-slate-400">
@@ -362,8 +362,47 @@ export function ChatView({
         </div>
       </div>
 
+      {/* Waiting / Reconnecting Popup */}
+      {partnerReconnecting && !isEnded && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="animate-fade-in w-full max-w-sm rounded-2xl border border-white/15 bg-navy-900 p-6 text-center shadow-2xl">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-amber-400/30 bg-navy-850">
+              <Loader2 className="h-7 w-7 animate-spin text-amber-400" />
+            </div>
+
+            <p className="mt-4 text-sm font-semibold leading-relaxed text-white">
+              অপর পাশের ব্যক্তিটি তার BF/GF কে সময় দিতে গিয়েছে, দয়া করে একটু অপেক্ষা করুন।
+            </p>
+            <p className="mt-2 text-xs leading-relaxed text-slate-400">
+              ফিরে এলেই চ্যাট আবার চালু হয়ে যাবে (অপেক্ষা করা হচ্ছে)...
+            </p>
+
+            <div className="mt-5 flex gap-2.5">
+              <button
+                type="button"
+                onClick={onNext}
+                disabled={actionLoading}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white py-2.5 text-xs font-semibold text-navy-950 transition hover:bg-slate-200 disabled:opacity-50"
+              >
+                <SkipForward className="h-3.5 w-3.5" />
+                <span>Next</span>
+              </button>
+              <button
+                type="button"
+                onClick={onLeave}
+                disabled={actionLoading}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-navy-950 py-2.5 text-xs font-medium text-slate-200 transition hover:border-white/30 hover:text-white disabled:opacity-50"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span>Leave</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Floating Emoji Reaction Bar positioned directly under the pressed message */}
-      {picker && !isEnded && (
+      {picker && !isEnded && !partnerReconnecting && (
         <>
           <div
             className="fixed inset-0 z-40 bg-black/35"
