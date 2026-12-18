@@ -8,6 +8,7 @@ interface ChatViewProps {
   session: ChatSessionData | null;
   messages: ChatMessage[];
   partnerTyping: boolean;
+  partnerReconnecting?: boolean;
   actionLoading: boolean;
   rateLimitWarning: string | null;
   errorMsg: string | null;
@@ -35,6 +36,7 @@ export function ChatView({
   session,
   messages,
   partnerTyping,
+  partnerReconnecting = false,
   actionLoading,
   rateLimitWarning,
   errorMsg,
@@ -82,12 +84,20 @@ export function ChatView({
         <div className="flex items-center gap-2.5">
           <span
             className={`h-2.5 w-2.5 rounded-full ${
-              isEnded ? "bg-slate-500" : "bg-emerald-400"
+              isEnded
+                ? "bg-slate-500"
+                : partnerReconnecting
+                ? "animate-pulse bg-amber-400"
+                : "bg-emerald-400"
             }`}
           />
           <div>
             <p className="text-sm font-semibold text-white">
-              {isEnded ? "Disconnected" : "Connected"}
+              {isEnded
+                ? "Disconnected"
+                : partnerReconnecting
+                ? "Reconnecting..."
+                : "Connected"}
             </p>
             <p className="text-[11px] text-slate-400">
               BRUR RandomChat · Anonymous
