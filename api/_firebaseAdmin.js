@@ -3,10 +3,18 @@ const { getAuth } = require("firebase-admin/auth");
 const { getDatabase } = require("firebase-admin/database");
 
 function parseServiceAccount(raw) {
-  const cleaned = raw
+  let cleaned = raw
     .trim()
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/\u00A0/g, " ");
+
+  if (!cleaned.startsWith("{")) {
+    cleaned = "{" + cleaned;
+  }
+  cleaned = cleaned.replace(/,\s*$/, "");
+  if (!cleaned.endsWith("}")) {
+    cleaned = cleaned + "}";
+  }
 
   let obj;
   try {
