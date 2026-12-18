@@ -6,7 +6,7 @@ const {
 
 module.exports = async function handler(req, res) {
   if (req.method !== "POST") {
-    return res.status(405).json({ error: "Method not allowed" });
+    return res.status(401).json({ error: req._authError || "Anonymous session required." });
   }
 
   const uid = await verifyUidFromRequest(req);
