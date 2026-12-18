@@ -2,6 +2,25 @@ const { cert, getApps, initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getDatabase } = require("firebase-admin/database");
 
+function parseServiceAccount(raw) {
+  const cleaned = raw
+    .trim()
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\u00A0/g, " ");
+
+  let obj;
+  try {
+    obj = JSON.parse(cleaned);
+  } catch (e) {
+    throw new Error("Invalid FIREBASE_SERVICE_ACCOUNT_JSON: " + e.message);
+  }
+
+  if (obj && typeof obj.private_key === "string") {
+    obj.private_key = obj.private_key.replace(/\\n/g, "\n");
+  }
+  return obj;
+}
+
 function getAdminApp() {
   if (getApps().length > 0) {
     return getApps()[0];
@@ -11,13 +30,14 @@ function getAdminApp() {
   const databaseURL =
     process.env.FIREBASE_DATABASE_URL || process.env.VITE_FIREBASE_DATABASE_URL;
 
-  if (!rawJson || !databaseURL) {
-    throw new Error(
-      "Missing FIREBASE_SERVICE_ACCOUNT_JSON or VITE_FIREBASE_DATABASE_URL."
-    );
+  if (!rawJson) {
+    throw new Error("Missing FIREBASE_SERVICE_ACCOUNT_JSON in Vercel.");
+  }
+  if (!databaseURL) {
+    throw new Error("Missing VITE_FIREBASE_DATABASE_URL in Vercel.");
   }
 
-  const serviceAccount = JSON.parse(rawJson);
+  const serviceAccount = parseServiceAccount(rawJson);
   return initializeApp({
     credential: cert(serviceAccount),
     databaseURL,
@@ -35,16 +55,22 @@ function getAdminServices() {
 async function verifyUidFromRequest(req) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    req._authError = "Missing Authorization Bearer token.";
     return null;
   }
   const idToken = authHeader.slice(7).trim();
-  if (!idToken) return null;
+  if (!idToken) {
+    req._authError = "Empty ID token.";
+    return null;
+  }
 
   try {
     const { adminAuth } = getAdminServices();
     const decoded = await adminAuth.verifyIdToken(idToken);
     return decoded.uid;
-  } catch {
+  } catch (err) {
+    req._authError =
+      "Auth check failed: " + (err && err.message ? err.message : String(err));
     return null;
   }
 }
