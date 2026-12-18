@@ -1,7 +1,6 @@
-import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { getAdminServices, verifyUidFromRequest } from "./_firebaseAdmin";
+const { getAdminServices, verifyUidFromRequest } = require("./_firebaseAdmin");
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+module.exports = async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
@@ -22,4 +21,4 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   });
 
   return res.status(200).json({ ok: true });
-}
+};

@@ -1,7 +1,6 @@
-import { cert, getApps, initializeApp } from "firebase-admin/app";
-import { getAuth } from "firebase-admin/auth";
-import { getDatabase } from "firebase-admin/database";
-import type { VercelRequest } from "@vercel/node";
+const { cert, getApps, initializeApp } = require("firebase-admin/app");
+const { getAuth } = require("firebase-admin/auth");
+const { getDatabase } = require("firebase-admin/database");
 
 function getAdminApp() {
   if (getApps().length > 0) {
@@ -25,7 +24,7 @@ function getAdminApp() {
   });
 }
 
-export function getAdminServices() {
+function getAdminServices() {
   const app = getAdminApp();
   return {
     adminAuth: getAuth(app),
@@ -33,9 +32,7 @@ export function getAdminServices() {
   };
 }
 
-export async function verifyUidFromRequest(
-  req: VercelRequest
-): Promise<string | null> {
+async function verifyUidFromRequest(req) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     return null;
@@ -51,3 +48,17 @@ export async function verifyUidFromRequest(
     return null;
   }
 }
+
+function parseBody(req) {
+  if (!req.body) return {};
+  if (typeof req.body === "string") {
+    try {
+      return JSON.parse(req.body);
+    } catch {
+      return {};
+    }
+  }
+  return req.body;
+}
+
+module.exports = { getAdminServices, verifyUidFromRequest, parseBody };

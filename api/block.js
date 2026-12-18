@@ -1,7 +1,10 @@
-import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { getAdminServices, verifyUidFromRequest } from "./_firebaseAdmin";
+const {
+  getAdminServices,
+  verifyUidFromRequest,
+  parseBody,
+} = require("./_firebaseAdmin");
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+module.exports = async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
@@ -11,7 +14,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(401).json({ error: "Authentication required." });
   }
 
-  const { sessionId, targetUid } = req.body ?? {};
+  const body = parseBody(req);
+  const { sessionId, targetUid } = body;
   if (
     typeof sessionId !== "string" ||
     typeof targetUid !== "string" ||
@@ -21,21 +25,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   const { adminDb } = getAdminServices();
-  const session = (await adminDb.ref(`sessions/${sessionId}`).get()).val() as {
-    status?: string;
-    participants?: Record<string, boolean>;
-  } | null;
+  const session = (await adminDb.ref(`sessions/${sessionId}`).get()).val();
 
   if (
     !session ||
-    !session.participants?.[uid] ||
-    !session.participants?.[targetUid]
+    !session.participants ||
+    !session.participants[uid] ||
+    !session.participants[targetUid]
   ) {
     return res.status(403).json({ error: "Invalid session participants." });
   }
 
   const now = Date.now();
-  const updates: Record<string, unknown> = {
+  const updates = {
     [`blocks/${uid}/${targetUid}`]: true,
     [`blockedBy/${targetUid}/${uid}`]: true,
     [`userStates/${uid}`]: { status: "idle", sessionId: null, updatedAt: now },
@@ -59,4 +61,4 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   await adminDb.ref().update(updates);
   return res.status(200).json({ ok: true });
-}
+};

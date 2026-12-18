@@ -1,21 +1,10 @@
-import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { getAdminServices, verifyUidFromRequest } from "./_firebaseAdmin";
+const {
+  getAdminServices,
+  verifyUidFromRequest,
+  parseBody,
+} = require("./_firebaseAdmin");
 
-interface QueueEntry {
-  uid: string;
-  queuedAt: number;
-  heartbeatAt: number;
-  excludeUid?: string | null;
-}
-
-interface RateLimitDoc {
-  lastMatchAt?: number;
-  windowStart?: number;
-  matchCountWindow?: number;
-  restrictedUntil?: number;
-}
-
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+module.exports = async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
@@ -27,12 +16,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   try {
     const { adminDb } = getAdminServices();
+    const body = parseBody(req);
     const now = Date.now();
     const excludeUid =
-      typeof req.body?.excludeUid === "string" ? req.body.excludeUid : null;
+      typeof body.excludeUid === "string" ? body.excludeUid : null;
 
     const rlRef = adminDb.ref(`rateLimits/${uid}`);
-    const rl = ((await rlRef.get()).val() as RateLimitDoc | null) ?? {};
+    const rl = (await rlRef.get()).val() || {};
 
     if (rl.restrictedUntil && rl.restrictedUntil > now) {
       return res.status(403).json({
@@ -47,8 +37,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         .json({ error: "Please wait a second before searching again." });
     }
 
-    const inSameWindow = rl.windowStart && now - rl.windowStart < 60_000;
-    const nextCount = inSameWindow ? (rl.matchCountWindow ?? 0) + 1 : 1;
+    const inSameWindow = rl.windowStart && now - rl.windowStart < 60000;
+    const nextCount = inSameWindow ? (rl.matchCountWindow || 0) + 1 : 1;
     if (nextCount > 20) {
       return res
         .status(429)
@@ -61,11 +51,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       matchCountWindow: nextCount,
     });
 
-    const currentState = (
-      await adminDb.ref(`userStates/${uid}`).get()
-    ).val() as { status?: string; sessionId?: string | null } | null;
-
-    if (currentState?.status === "matched" && currentState.sessionId) {
+    const currentState = (await adminDb.ref(`userStates/${uid}`).get()).val();
+    if (currentState && currentState.status === "matched" && currentState.sessionId) {
       const activeStatus = (
         await adminDb.ref(`sessions/${currentState.sessionId}/status`).get()
       ).val();
@@ -82,67 +69,63 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       adminDb.ref("presence").get(),
     ]);
 
-    const myBlocks = new Set(Object.keys(myBlocksSnap.val() ?? {}));
-    const blockedMe = new Set(Object.keys(blockedMeSnap.val() ?? {}));
-    const onlineUsers = new Set(Object.keys(presenceSnap.val() ?? {}));
+    const myBlocks = new Set(Object.keys(myBlocksSnap.val() || {}));
+    const blockedMe = new Set(Object.keys(blockedMeSnap.val() || {}));
+    const onlineUsers = new Set(Object.keys(presenceSnap.val() || {}));
 
-    let matchedCandidate: string | null = null;
+    let matchedCandidate = null;
 
-    const txResult = await adminDb
-      .ref("matchQueue")
-      .transaction((queue: Record<string, QueueEntry> | null) => {
-        matchedCandidate = null;
-        const currentQueue: Record<string, QueueEntry> = queue
-          ? { ...queue }
-          : {};
+    const txResult = await adminDb.ref("matchQueue").transaction((queue) => {
+      matchedCandidate = null;
+      const currentQueue = queue ? { ...queue } : {};
 
-        delete currentQueue[uid];
-        for (const [candidateUid, entry] of Object.entries(currentQueue)) {
-          if (
-            !entry ||
-            !onlineUsers.has(candidateUid) ||
-            now - (entry.heartbeatAt || entry.queuedAt || 0) > 120_000
-          ) {
-            delete currentQueue[candidateUid];
-          }
+      delete currentQueue[uid];
+      for (const [candidateUid, entry] of Object.entries(currentQueue)) {
+        if (
+          !entry ||
+          !onlineUsers.has(candidateUid) ||
+          now - (entry.heartbeatAt || entry.queuedAt || 0) > 120000
+        ) {
+          delete currentQueue[candidateUid];
         }
+      }
 
-        const eligibleAll = Object.values(currentQueue).filter((entry) => {
-          if (entry.uid === uid) return false;
-          if (myBlocks.has(entry.uid) || blockedMe.has(entry.uid)) return false;
-          if (entry.excludeUid === uid && now - entry.queuedAt < 15_000) {
-            return false;
-          }
-          return true;
-        });
-
-        const preferred = excludeUid
-          ? eligibleAll.filter((e) => e.uid !== excludeUid)
-          : eligibleAll;
-
-        const pool =
-          preferred.length > 0
-            ? preferred
-            : eligibleAll.filter(
-                (e) =>
-                  !excludeUid || e.uid !== excludeUid || now - e.queuedAt > 15_000
-              );
-
-        if (pool.length > 0) {
-          const picked = pool[Math.floor(Math.random() * pool.length)];
-          matchedCandidate = picked.uid;
-          delete currentQueue[picked.uid];
-          return currentQueue;
+      const eligibleAll = Object.values(currentQueue).filter((entry) => {
+        if (entry.uid === uid) return false;
+        if (myBlocks.has(entry.uid) || blockedMe.has(entry.uid)) return false;
+        if (entry.excludeUid === uid && now - entry.queuedAt < 15000) {
+          return false;
         }
-
-        currentQueue[uid] = {
-          uid,
-          queuedAt: now,
-          heartbeatAt: now,
-          excludeUid,
-        };
-        return currentQueue;
+        return true;
       });
+
+      const preferred = excludeUid
+        ? eligibleAll.filter((e) => e.uid !== excludeUid)
+        : eligibleAll;
+
+      const pool =
+        preferred.length > 0
+          ? preferred
+          : eligibleAll.filter(
+              (e) =>
+                !excludeUid || e.uid !== excludeUid || now - e.queuedAt > 15000
+            );
+
+      if (pool.length > 0) {
+        const picked = pool[Math.floor(Math.random() * pool.length)];
+        matchedCandidate = picked.uid;
+        delete currentQueue[picked.uid];
+        return currentQueue;
+      }
+
+      currentQueue[uid] = {
+        uid,
+        queuedAt: now,
+        heartbeatAt: now,
+        excludeUid,
+      };
+      return currentQueue;
+    });
 
     if (!txResult.committed) {
       return res
@@ -184,10 +167,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         .limitToFirst(10)
         .get();
       if (oldSessionsSnap.exists()) {
-        const cleanup: Record<string, null> = {};
+        const cleanup = {};
         oldSessionsSnap.forEach((child) => {
-          const val = child.val() as { endedAt?: number; createdAt?: number };
-          if (now - (val.endedAt || val.createdAt || 0) > 300_000 && child.key) {
+          const val = child.val() || {};
+          if (now - (val.endedAt || val.createdAt || 0) > 300000 && child.key) {
             cleanup[`sessions/${child.key}`] = null;
           }
         });
@@ -208,6 +191,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).json({ status: "searching" });
   } catch (err) {
     console.error("Match error:", err);
-    return res.status(500).json({ error: "Matching service error." });
+    return res.status(500).json({ error: err.message || "Matching service error." });
   }
-}
+};

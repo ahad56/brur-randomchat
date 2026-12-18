@@ -1,7 +1,10 @@
-import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { getAdminServices, verifyUidFromRequest } from "./_firebaseAdmin";
+const {
+  getAdminServices,
+  verifyUidFromRequest,
+  parseBody,
+} = require("./_firebaseAdmin");
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+module.exports = async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
@@ -11,8 +14,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(401).json({ error: "Authentication required." });
   }
 
-  const sessionId = req.body?.sessionId;
-  const rawReason = req.body?.reason;
+  const body = parseBody(req);
+  const sessionId = body.sessionId;
+  const rawReason = body.reason;
   const reason =
     rawReason === "next" || rawReason === "partner_disconnected"
       ? rawReason
@@ -23,20 +27,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   const { adminDb } = getAdminServices();
-  const sessionSnap = await adminDb.ref(`sessions/${sessionId}`).get();
-  const session = sessionSnap.val() as {
-    status?: string;
-    participants?: Record<string, boolean>;
-  } | null;
+  const session = (await adminDb.ref(`sessions/${sessionId}`).get()).val();
 
-  if (!session || !session.participants?.[uid]) {
+  if (!session || !session.participants || !session.participants[uid]) {
     return res.status(403).json({ error: "Not a session participant." });
   }
 
   const now = Date.now();
   const partnerUid = Object.keys(session.participants).find((k) => k !== uid);
 
-  const updates: Record<string, unknown> = {
+  const updates = {
     [`userStates/${uid}`]: {
       status: "idle",
       sessionId: null,
@@ -66,4 +66,4 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   await adminDb.ref().update(updates);
   return res.status(200).json({ ok: true });
-}
+};

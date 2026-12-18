@@ -1,7 +1,10 @@
-import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { getAdminServices, verifyUidFromRequest } from "./_firebaseAdmin";
+const {
+  getAdminServices,
+  verifyUidFromRequest,
+  parseBody,
+} = require("./_firebaseAdmin");
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+module.exports = async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
@@ -11,7 +14,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(401).json({ error: "Authentication required." });
   }
 
-  const { sessionId, targetUid, reason, details, alsoBlock } = req.body ?? {};
+  const body = parseBody(req);
+  const { sessionId, targetUid, reason, details, alsoBlock } = body;
   if (
     typeof sessionId !== "string" ||
     typeof targetUid !== "string" ||
@@ -22,38 +26,32 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   const { adminDb } = getAdminServices();
-  const session = (await adminDb.ref(`sessions/${sessionId}`).get()).val() as {
-    status?: string;
-    participants?: Record<string, boolean>;
-  } | null;
+  const session = (await adminDb.ref(`sessions/${sessionId}`).get()).val();
 
   if (
     !session ||
-    !session.participants?.[uid] ||
-    !session.participants?.[targetUid]
+    !session.participants ||
+    !session.participants[uid] ||
+    !session.participants[targetUid]
   ) {
     return res.status(403).json({ error: "Invalid session participants." });
   }
 
   const now = Date.now();
-  const reporterRl = ((await adminDb.ref(`rateLimits/${uid}`).get()).val() as {
-    lastReportAt?: number;
-  } | null) ?? {};
+  const reporterRl = (await adminDb.ref(`rateLimits/${uid}`).get()).val() || {};
 
-  if (reporterRl.lastReportAt && now - reporterRl.lastReportAt < 10_000) {
+  if (reporterRl.lastReportAt && now - reporterRl.lastReportAt < 10000) {
     return res
       .status(429)
       .json({ error: "Please wait before submitting another report." });
   }
 
-  const targetRl = ((
-    await adminDb.ref(`rateLimits/${targetUid}`).get()
-  ).val() as { reportCount?: number } | null) ?? {};
-
-  const newReportCount = (targetRl.reportCount ?? 0) + 1;
+  const targetRl =
+    (await adminDb.ref(`rateLimits/${targetUid}`).get()).val() || {};
+  const newReportCount = (targetRl.reportCount || 0) + 1;
   const reportId = adminDb.ref("reports").push().key;
 
-  const updates: Record<string, unknown> = {
+  const updates = {
     [`reports/${reportId}`]: {
       reporterUid: uid,
       reportedUid: targetUid,
@@ -67,7 +65,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   };
 
   if (newReportCount >= 4) {
-    updates[`rateLimits/${targetUid}/restrictedUntil`] = now + 3_600_000;
+    updates[`rateLimits/${targetUid}/restrictedUntil`] = now + 3600000;
   }
 
   if (Boolean(alsoBlock)) {
@@ -98,4 +96,4 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   await adminDb.ref().update(updates);
   return res.status(200).json({ ok: true });
-}
+};
