@@ -13,6 +13,7 @@ export interface ChatMessage {
   senderId: string;
   text: string;
   createdAt: number;
+  reactions?: Record<string, string>;
 }
 
 export interface ChatSessionData {
